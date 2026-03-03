@@ -68,7 +68,43 @@ function translateAnthropicMessagesToOpenAI(
     : handleAssistantMessage(message),
   )
 
-  return [...systemMessages, ...otherMessages]
+  // Ensure tool_result messages immediately follow tool_use messages
+  const reorderedMessages = reorderToolMessages([
+    ...systemMessages,
+    ...otherMessages,
+  ])
+  return reorderedMessages
+}
+
+function reorderToolMessages(messages: Array<Message>): Array<Message> {
+  const result: Array<Message> = []
+  const pendingToolResults: Array<Message> = []
+
+  // Pass 1: Collect all tool messages into a pending pool
+  for (const message of messages) {
+    if (message.role === "tool") {
+      pendingToolResults.push(message)
+    }
+  }
+
+  // Pass 2: Place tool results immediately after matching assistant tool_calls
+  for (const message of messages) {
+    if (message.role === "tool") {
+      // Skip - will be placed after matching assistant message
+    } else if (message.role === "assistant" && message.tool_calls) {
+      result.push(message)
+      const toolCallIds = new Set(message.tool_calls.map((tc) => tc.id))
+      const matchingResults = pendingToolResults.filter(
+        (tr) => tr.tool_call_id && toolCallIds.has(tr.tool_call_id),
+      )
+      result.push(...matchingResults)
+    } else {
+      result.push(message)
+    }
+  }
+
+  // Discard remaining unmatched tool results (orphans would cause API errors)
+  return result
 }
 
 function handleSystemPrompt(

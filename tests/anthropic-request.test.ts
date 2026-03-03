@@ -199,6 +199,181 @@ describe("Anthropic to OpenAI translation logic", () => {
   })
 })
 
+describe("Tool message reordering", () => {
+  test("should place single tool_result immediately after matching tool_use", () => {
+    const anthropicPayload: AnthropicMessagesPayload = {
+      model: "gpt-4o",
+      max_tokens: 100,
+      messages: [
+        { role: "user", content: "Use a tool to calculate 2+2" },
+        {
+          role: "assistant",
+          content: [
+            { type: "text", text: "I'll calculate that for you." },
+            {
+              type: "tool_use",
+              id: "tool_1",
+              name: "calculator",
+              input: { operation: "add", a: 2, b: 2 },
+            },
+          ],
+        },
+        {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "tool_1",
+              content: "4",
+            },
+          ],
+        },
+      ],
+    }
+
+    const result = translateToOpenAI(anthropicPayload)
+
+    // Should have: user, assistant with tool_calls, tool result
+    expect(result.messages).toHaveLength(3)
+    expect(result.messages[0].role).toBe("user")
+    expect(result.messages[1].role).toBe("assistant")
+    expect(result.messages[1].tool_calls).toHaveLength(1)
+    expect(result.messages[1].tool_calls?.[0].id).toBe("tool_1")
+    expect(result.messages[2].role).toBe("tool")
+    expect(result.messages[2].tool_call_id).toBe("tool_1")
+  })
+
+  test("should handle multiple tool calls with their corresponding results", () => {
+    const anthropicPayload: AnthropicMessagesPayload = {
+      model: "gpt-4o",
+      max_tokens: 100,
+      messages: [
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "tool_use",
+              id: "tool_1",
+              name: "weather",
+              input: { city: "NYC" },
+            },
+            {
+              type: "tool_use",
+              id: "tool_2",
+              name: "time",
+              input: { timezone: "EST" },
+            },
+          ],
+        },
+        {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "tool_1",
+              content: "Sunny, 75°F",
+            },
+            {
+              type: "tool_result",
+              tool_use_id: "tool_2",
+              content: "3:30 PM",
+            },
+          ],
+        },
+      ],
+    }
+
+    const result = translateToOpenAI(anthropicPayload)
+
+    // Should have: assistant with tool_calls, then two tool results
+    expect(result.messages).toHaveLength(3)
+    expect(result.messages[0].role).toBe("assistant")
+    expect(result.messages[0].tool_calls).toHaveLength(2)
+    expect(result.messages[1].role).toBe("tool")
+    expect(result.messages[1].tool_call_id).toBe("tool_1")
+    expect(result.messages[2].role).toBe("tool")
+    expect(result.messages[2].tool_call_id).toBe("tool_2")
+  })
+
+  test("should handle mixed user content with tool results (user text + tool_result in same message)", () => {
+    const anthropicPayload: AnthropicMessagesPayload = {
+      model: "gpt-4o",
+      max_tokens: 100,
+      messages: [
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "tool_use",
+              id: "tool_1",
+              name: "search",
+              input: { query: "typescript" },
+            },
+          ],
+        },
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "Here are the results:" },
+            {
+              type: "tool_result",
+              tool_use_id: "tool_1",
+              content: "TypeScript is a programming language...",
+            },
+          ],
+        },
+      ],
+    }
+
+    const result = translateToOpenAI(anthropicPayload)
+
+    // Should have: assistant with tool_calls, tool result, user text
+    // The reorder function ensures tool result follows the assistant
+    expect(result.messages).toHaveLength(3)
+    expect(result.messages[0].role).toBe("assistant")
+    expect(result.messages[0].tool_calls).toHaveLength(1)
+
+    // Tool result should be immediately after the assistant message
+    expect(result.messages[1].role).toBe("tool")
+    expect(result.messages[1].tool_call_id).toBe("tool_1")
+
+    // User text comes after
+    expect(result.messages[2].role).toBe("user")
+    expect(result.messages[2].content).toBe("Here are the results:")
+  })
+
+  test("should discard orphaned tool results with no matching tool_use", () => {
+    const anthropicPayload: AnthropicMessagesPayload = {
+      model: "gpt-4o",
+      max_tokens: 100,
+      messages: [
+        { role: "user", content: "Hello" },
+        {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "orphaned_tool",
+              content: "This result has no matching tool call",
+            },
+          ],
+        },
+      ],
+    }
+
+    const result = translateToOpenAI(anthropicPayload)
+
+    // Orphaned tool result should be discarded, only user message remains
+    expect(result.messages).toHaveLength(1)
+    expect(result.messages[0].role).toBe("user")
+    expect(result.messages[0].content).toBe("Hello")
+
+    // No tool messages in the output
+    const toolMessages = result.messages.filter((m) => m.role === "tool")
+    expect(toolMessages).toHaveLength(0)
+  })
+})
+
 describe("OpenAI Chat Completion v1 Request Payload Validation with Zod", () => {
   test("should return true for a minimal valid request payload", () => {
     const validPayload = {
